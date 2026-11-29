@@ -1,8 +1,8 @@
-<!-- isonapse-public-readme-source repo=Isonapse/isonapse ref=refs/heads/main sha=27664e738615474dff5622e727a447fbb2234b27 -->
+<!-- isonapse-public-readme-source repo=Isonapse/isonapse ref=refs/heads/main sha=02c69cc8b68ac1f25230ee4b73bd0cab62643a86 -->
 # Isonapse — a local policy and safety layer for coding agents
 
 > **Status — Public beta:** free during the beta ·
-> macOS 11 or later on Apple silicon · Linux x86_64 or arm64 (aarch64) with glibc 2.35 or later ·
+> macOS 14 or later on Apple silicon · Linux x86_64 or arm64 (aarch64) with glibc 2.35 or later ·
 > proprietary binaries under the [beta EULA](LICENSE.md) · Hook ADK under Apache-2.0
 
 **The problem.** A coding agent such as Claude Code or Codex CLI runs shell
@@ -149,12 +149,13 @@ the shell you start Hermes from (init and status can only check their own
 environment, so run them from that shell), set
 `telemetry.shared_metrics.enabled` to exactly `false`, and disable every other
 enabled Hermes plugin (`hermes plugins list --enabled` shows them) so Isonapse
-is the sole enabled user plugin. Run init, status and Hermes with the same
+is the sole enabled user plugin; Hermes's own bundled defaults (the bundled backends, platform adapters and model providers loaded from Hermes's installation, which Hermes 0.23 lists as enabled) do not count; a bundled plugin you enable does. Run init, status and Hermes with the same
 `HERMES_HOME` (default `~/.hermes`) and active Hermes profile.
 
 Start Hermes in a recognized launch shape: the `hermes` executable, the
-`hermes` console script that pipx, `uv tool install` or a virtual environment
-puts on `PATH`, or a source checkout run as `python -m hermes_cli`. The control
+`hermes` console script in the virtual environment that Hermes's own installer
+creates (not pipx or `uv tool install`, which the qualified Hermes refuses), or a
+source checkout run as `python -m hermes_cli`. The control
 plane authenticates the plugin's calls by that Hermes process, so a launch it
 does not recognize, such as a renamed wrapper script, fails every tool call
 closed with `preparation-refused`. `isonapse hook doctor --details` reports it as
@@ -177,7 +178,13 @@ Optional local intelligence remains a separate, skippable download:
     isonapse hook intel download
 
 Downloads: `hook init` automatically fetches the required 90.9 MB (86.7 MiB)
-embedding model from Hugging Face. The optional, user-started
+embedding model from Hugging Face. If your network blocks that source, copy
+`model.onnx` and `tokenizer.json` from a trusted installation into
+`~/.isonapse/models/all-MiniLM-L6-v2/` before the first init. A new data root
+may contain only that `models/` subtree. Init verifies both SHA-256 pins and
+skips the download when they match; a missing or altered file still needs the
+source or a fresh trusted copy. Use the configured data root if it differs
+from `~/.isonapse`. The optional, user-started
 `isonapse hook intel download` adds 1.877 GB (1.748 GiB) of on-device
 detection models; all pinned models total 1.968 GB (1.833 GiB). No user
 content or telemetry is uploaded. `hook start` can make an opt-in GitHub
@@ -354,7 +361,7 @@ disable and uninstall are summarized below.
 | Codex refuses every tool call after an Isonapse upgrade | Run `isonapse hook restart`, then `isonapse hook adk-pin` to re-pin the upgraded Hook. |
 | Codex runs tools but no new receipt appears | Codex runs tools unchecked while it does not trust its hook definitions. Trust them again in Codex's `/hooks`, make one harmless call and confirm a new receipt with `isonapse hook report --host <id> --details`. |
 | `isonapse: command not found` after a script install | Add `~/.isonapse/bin` to your `PATH`, as in the install steps above. |
-| The installer stops with `unsupported platform`, a glibc error or `detected musl libc` | Builds exist only for macOS 11 or later on Apple silicon and Linux x86_64 or arm64 (aarch64) with glibc 2.35 or later. Intel macOS, 32-bit ARM and musl distributions such as Alpine are not supported. |
+| The installer stops with `unsupported platform`, a glibc error or `detected musl libc` | Builds exist only for macOS 14 or later on Apple silicon and Linux x86_64 or arm64 (aarch64) with glibc 2.35 or later. Intel macOS, 32-bit ARM and musl distributions such as Alpine are not supported. |
 | `sha256 mismatch` or `refusing to install an incomplete or inconsistent release archive` | The download was corrupt or incomplete, and the installer changed nothing. Run it again. |
 
 <details>
@@ -406,7 +413,9 @@ The installer rejects any mismatch. Details are in the
 ## Community Edition and beyond
 
 The Agent Hook is step one. The self-hosted Community Edition brings a
-team's sessions onto one dashboard under one policy and is in public beta.
+team's session activity onto one dashboard and is in public beta.
+Federation does not distribute policy; each machine keeps its own `policy.lua`
+and repository policies.
 Enterprise Edition for whole organisations follows.
 [Roadmap](https://developer.isonapse.com/roadmap)
 
