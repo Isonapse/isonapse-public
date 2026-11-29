@@ -18,6 +18,9 @@ CONFORMANCE_TIMEOUT_SECONDS = 0.5
 
 
 def refuse(message: str) -> NoReturn:
+    # Exit 2 with a reason on stderr: on hooks.json hosts (Claude Code, Codex)
+    # exit 1, or exit 2 with empty stderr, is a non-blocking error and the tool
+    # runs. The conformance runner's default --refusal-exit enforces this.
     print(f"isonapse adapter: {message}", file=sys.stderr)
     raise SystemExit(2)
 

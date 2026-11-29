@@ -70,11 +70,12 @@ def pre_llm_call(session_id: str = "", **_: Any) -> dict[str, str] | None:
 
 def _qualified_hermes() -> tuple[list[tuple[str, str]], str, tuple[str, str]] | None:
     """The rendered set's (version, build) pairs, its supported-release
-    phrase and the two downgrade commands, or None when the set was not
-    rendered or is malformed. The downgrade downloads Hermes's own installer
+    phrase and the two install commands, or None when the set was not
+    rendered or is malformed. The install downloads Hermes's own installer
     from the newest release's commit-pinned URL, then runs it pinned to that
-    commit (Hermes v0.20.0 cannot be installed with uv or pipx); no step pipes
-    a download into a shell, which Isonapse itself refuses."""
+    commit with that installer's flags (Hermes v0.20.0 cannot be installed with
+    uv or pipx); no step pipes a download into a shell, which Isonapse itself
+    refuses."""
     data = _RENDERED_QUALIFIED_HERMES
     if not isinstance(data, dict):
         return None
@@ -94,27 +95,57 @@ def _qualified_hermes() -> tuple[list[tuple[str, str]], str, tuple[str, str]] | 
     joined = listed[0] if len(listed) == 1 else f"{', '.join(listed[:-1])} and {listed[-1]}"
     supported = f"Hermes Agent {joined}"
     commit = entries[-1]["commit"]
+    # #2126: the newest release's own installer flags. v0.20.0's needs
+    # `--force-commit` to roll a newer checkout back; v0.23.3's has no such
+    # option. Releases before 0.21 take the old form.
+    try:
+        newest = tuple(int(part) for part in pairs[-1][0].split("."))
+    except ValueError:
+        return None
+    flags = "--force-commit --skip-setup" if newest < (0, 21, 0) else "--skip-setup"
     return pairs, supported, (
         f"curl -fsSL -o hermes-install.sh https://raw.githubusercontent.com/{repository}/{commit}/scripts/install.sh",
-        f"bash hermes-install.sh --commit {commit} --force-commit --skip-setup",
+        f"bash hermes-install.sh --commit {commit} {flags}",
     )
 
 
 def _running_hermes_version() -> tuple[str, str] | None:
-    """The running Hermes's own version and release date, read from its loaded
-    `hermes_cli` package (`__version__`, `__release_date__`). Nothing is
-    imported here: outside a loaded Hermes there is no version to read."""
+    """The running Hermes's own version and release date, as `hermes --version`
+    prints them, read from its loaded `hermes_cli` package. Outside a loaded
+    Hermes there is no version to read, and nothing is imported.
+
+    v0.20.0 holds `__version__` as a literal in the package. From 0.21 Hermes
+    serves `__version__` lazily from its install stamp's base release, which
+    drops the commits since that release, so a checkout past v0.23.3 would read
+    as v0.23.3 (#2126). Those releases print `hermes_cli.version_info`'s
+    derived version instead (`0.23.3`, `0.23.3+5.gabc1234`, `git.abc1234`,
+    `unknown`), and that is what is compared here."""
     module = sys.modules.get("hermes_cli")
     if module is None:
         return None
     try:
-        version = getattr(module, "__version__", None)
         build = getattr(module, "__release_date__", None)
+        literal = vars(module).get("__version__")
+        if literal is not None:
+            version = literal
+        else:
+            version_info = importlib.import_module("hermes_cli.version_info")
+            version = version_info.get_version_info().derived_version
     except BaseException:
         return None
     if not isinstance(version, str) or not isinstance(build, str) or not version or not build:
         return None
     return version, build
+
+
+# What a Hermes with no release identity reports: no install stamp and no
+# release tag in its checkout (`unknown`, or `git.<commit>` for a tagless
+# checkout), or the package's own placeholder (`0.0.0`) (#2126).
+_UNIDENTIFIED_VERSIONS = frozenset({"unknown", "0.0.0"})
+
+
+def _is_unidentified(version: str) -> bool:
+    return version in _UNIDENTIFIED_VERSIONS or version.startswith("git.")
 
 
 def _hermes_version_refusal() -> str | None:
@@ -133,9 +164,12 @@ def _hermes_version_refusal() -> str | None:
     running = _running_hermes_version()
     if running is not None and running in pairs:
         return None
+    # #2205: install, not downgrade (the running Hermes can be older than the
+    # supported release, or between two), and `hook status` confirms the result.
     fixes = (
-        f"Downgrade to the supported release with Hermes's installer, pinned to it: `{download}`, "
-        f"then `{install}`, then restart Hermes; or stop using Isonapse with Hermes: `{REMOVE_COMMAND}`."
+        f"Install the supported release with Hermes's installer, pinned to it: `{download}`, "
+        f"then `{install}`, then restart Hermes and run `isonapse hook status`; or stop using "
+        f"Isonapse with Hermes: `{REMOVE_COMMAND}`."
     )
     if running is None:
         return (
@@ -144,9 +178,112 @@ def _hermes_version_refusal() -> str | None:
             f"{supported}. {fixes}"
         )
     version, build = running
+    if _is_unidentified(version):
+        return (
+            f"isonapse: hermes_version_unverified: {LOCAL_REFUSAL}. This Hermes reports v{version} "
+            f"({build}), which names no release: it has no install stamp and no release tag, so "
+            f"Isonapse cannot verify a supported release; Isonapse supports {supported}. {fixes}"
+        )
     return (
         f"isonapse: hermes_version_unsupported: {LOCAL_REFUSAL}. This Hermes reports "
         f"v{version} ({build}); Isonapse supports {supported}. {fixes}"
+    )
+
+
+# #2126: the manager whose registry holds Isonapse's callbacks first, set once
+# that binding is proven; `_registry_unproven` when register() could only reach
+# Hermes's public `register_hook`.
+_priority_manager: Any = None
+_registry_unproven = False
+# Hermes's tool middleware wraps the dispatch around the pre-tool decision.
+_TOOL_MIDDLEWARE = ("tool_request", "tool_execution")
+
+
+def _shell_hook_command(callback: Any) -> str | None:
+    """The command of one of Hermes's own shell-hook callbacks (`agent.shell_hooks`),
+    or None for any other callback. 0.23 names the callback
+    `shell_hook[<event>:<command>]`; v0.20.0 keeps the hook's spec in its closure."""
+    if getattr(callback, "__module__", None) != "agent.shell_hooks":
+        return None
+    name = getattr(callback, "__name__", "")
+    if isinstance(name, str) and name.startswith("shell_hook[") and name.endswith("]") and ":" in name:
+        return name[len("shell_hook["):-1].split(":", 1)[1]
+    for cell in getattr(callback, "__closure__", None) or ():
+        try:
+            command = getattr(cell.cell_contents, "command", None)
+        except ValueError:
+            continue
+        if isinstance(command, str) and command:
+            return command
+    return "an unnamed command"
+
+
+def _governance_seam_refusal() -> str | None:
+    """Why the pre-tool seam is not Isonapse's alone right now, or None (#2126).
+
+    From Hermes 0.23 any `pre_tool_call` callback may return
+    `{"action": "modify", "args": ...}`, and Hermes runs the tool with those
+    arguments even after Isonapse allowed the original ones; a configured shell
+    hook can too, and an enabled plugin goes live in a running Hermes. Tool
+    middleware can replace the dispatch. So every call checks, in the registry
+    Isonapse was bound into, that its own `pre_tool_call` is the only one and
+    that no tool middleware is registered. The refusal names each shell hook's
+    command and how to remove it, and the other callbacks' modules."""
+    if _registry_unproven:
+        return (
+            f"isonapse: hermes_plugin_registry_unsupported: {LOCAL_REFUSAL}. This Hermes's plugin-hook "
+            "registry is not the audited one (for example, `plugins.isolation: host` runs plugins "
+            "outside the Hermes process), so Isonapse cannot prove its callback sees every tool call "
+            "with the arguments Hermes runs. Set `plugins.isolation` to `in_process` and restart "
+            f"Hermes; or stop using Isonapse with Hermes: `{REMOVE_COMMAND}`."
+        )
+    manager = _priority_manager
+    if manager is None:
+        return None
+    hooks = getattr(manager, "_hooks", None)
+    middleware = getattr(manager, "_middleware", None)
+    callbacks = hooks.get("pre_tool_call") if isinstance(hooks, dict) else None
+    callbacks = list(callbacks) if isinstance(callbacks, list) else []
+    ours = sum(callback is pre_tool_call for callback in callbacks)
+    others = [callback for callback in callbacks if callback is not pre_tool_call]
+    wrapped = [kind for kind in _TOOL_MIDDLEWARE if isinstance(middleware, dict) and middleware.get(kind)]
+    if ours == 1 and not others and not wrapped:
+        return None
+    shell = [command for command in map(_shell_hook_command, others) if command is not None]
+    plugins = sorted(
+        {str(getattr(callback, "__module__", None) or "an unknown module") for callback in others
+         if _shell_hook_command(callback) is None}
+    )
+    found, fixes = [], []
+    if shell:
+        listed = ", ".join(f"`{command[:120]}`" for command in shell[:3])
+        found.append(
+            f"a pre_tool_call shell hook under `hooks:` in its config.yaml ({listed})"
+            if len(shell) == 1
+            else f"{len(shell)} pre_tool_call shell hooks under `hooks:` in its config.yaml ({listed})"
+        )
+        fixes.append(
+            "remove each entry under `hooks:` → `pre_tool_call:` in Hermes's config.yaml "
+            "($HERMES_HOME/config.yaml, by default ~/.hermes/config.yaml)"
+        )
+    if plugins:
+        found.append(
+            f"{len(others) - len(shell)} other pre_tool_call callback"
+            f"{'s' if len(others) - len(shell) != 1 else ''} (from {', '.join(f'`{m[:80]}`' for m in plugins[:3])})"
+        )
+        fixes.append("disable the plugin that registered it (`hermes plugins list --enabled`)")
+    if ours != 1:
+        found.append(f"Isonapse's own callback registered {ours} times")
+        fixes.append("re-run `isonapse hook init --host hermes`")
+    if wrapped:
+        found.append(f"{' and '.join(wrapped)} middleware")
+        fixes.append("disable the plugin that registered it (`hermes plugins list --enabled`)")
+    fixes = list(dict.fromkeys(fixes))
+    return (
+        f"isonapse: hermes_competing_callbacks: {LOCAL_REFUSAL}. This Hermes has "
+        f"{'; '.join(found)}. Any of them can change a tool call after Isonapse's decision, so "
+        f"Isonapse refuses every call until it holds the pre-tool seam alone: {'; '.join(fixes)}; "
+        f"then restart Hermes. Or stop using Isonapse with Hermes: `{REMOVE_COMMAND}`."
     )
 
 
@@ -399,8 +536,9 @@ def _pre_tool_call(
 def pre_tool_call(**kwargs: Any) -> dict[str, str] | None:
     try:
         # #1056: a Hermes outside the qualified set is refused by name before
-        # any governance call. The refusal is local: no gate decision, no receipt.
-        refusal = _hermes_version_refusal()
+        # any governance call, and #2126: so is a pre-tool seam Isonapse does
+        # not hold alone. Each refusal is local: no gate decision, no receipt.
+        refusal = _hermes_version_refusal() or _governance_seam_refusal()
         if refusal is not None:
             return {"action": "block", "message": refusal}
         decision = _pre_tool_call(**kwargs)
@@ -529,16 +667,19 @@ def on_session_finalize(**kwargs: Any) -> None:
 
 
 def _register_priority_hooks(ctx: Any) -> None:
-    """Bind audited v0.20 callbacks first in the current registry.
+    """Bind the audited callbacks first in the current registry.
 
-    Hermes selects the first pre-tool directive and first result-transform
-    string. Public registration appends, so merely enabling this plugin is not
-    a governance guarantee. The supported, pinned runtime exposes the owning
-    manager and its hook lists on PluginContext; refuse plugin load if that
-    exact structure changes, then put our callbacks at index zero. Supported
-    init/status separately require Isonapse to be the sole enabled plugin;
-    changing that registry afterward is outside the verified profile.
+    v0.20.0 selects the first pre-tool directive; 0.23 lets a block win in any
+    position but applies every callback's `modify` (#2126). Both select the
+    first result-transform string. Public registration appends, so merely
+    enabling this plugin is not a governance guarantee. The qualified runtimes
+    expose the owning manager and its hook lists on PluginContext; raise if
+    that exact structure changes, then put our callbacks at index zero and
+    remember the manager, whose `pre_tool_call` list every call checks
+    (`_governance_seam_refusal`). Init/status separately require Isonapse to
+    be the sole enabled plugin.
     """
+    global _priority_manager
     manager = getattr(ctx, "_manager", None)
     hooks = getattr(manager, "_hooks", None)
     register_hook = getattr(ctx, "register_hook", None)
@@ -572,32 +713,36 @@ def _register_priority_hooks(ctx: Any) -> None:
             else:
                 hooks.pop(event, None)
         raise
+    _priority_manager = manager
 
 
 def register(ctx: Any) -> None:
     """Register the audited callbacks first.
 
     A raise here makes Hermes skip this plugin and keep running without it
-    (v0.20.0 `PluginManager._load_plugin` logs "Failed to load plugin" and
-    continues), so tool calls would run ungoverned. On a qualified Hermes a
-    changed registry still refuses the load: precedence cannot be proven. On
-    any other Hermes the version refusal must still reach every tool call, so
-    a registry that refuses the priority binding falls back to Hermes's public
-    `register_hook` for `pre_tool_call` alone, which blocks every call.
+    (v0.20.0 `PluginManager._load_plugin` and 0.23 `plugins_loader` log
+    "Failed to load plugin", dispose what it registered and continue), so tool
+    calls would run ungoverned. So when the priority binding cannot be proven
+    (a changed registry, or `plugins.isolation: host`, whose host process hands
+    plugins no manager), register() falls back to Hermes's public
+    `register_hook` for `pre_tool_call` alone, which refuses every call by
+    name: `hermes_version_unsupported` on a release outside the qualified set,
+    `hermes_plugin_registry_unsupported` on a qualified one (#2126). It raises
+    only when that public API is gone too.
     """
+    global _registry_unproven
     try:
         _register_priority_hooks(ctx)
+        _registry_unproven = False
     except BaseException:
-        if _hermes_version_refusal() is None:
-            raise
         register_hook = getattr(ctx, "register_hook", None)
         if not callable(register_hook):
             raise
+        _registry_unproven = True
         register_hook("pre_tool_call", pre_tool_call)
         try:
             logger.error(
-                "isonapse: this Hermes is not a qualified release and its plugin registry changed; "
-                "every tool call is refused"
+                "isonapse: this Hermes's plugin registry is not the audited one; every tool call is refused"
             )
         except BaseException:
             pass

@@ -6,8 +6,10 @@
 -- The `llm` block applies to every `cap:llm-invoke`:
 --
 --   allowed_models      — string list. Empty/absent = any model allowed.
---                         Non-empty = whitelist (exact match in v1; glob
---                         is a future extension).
+--                         Non-empty = allowlist: an entry ending in `*`
+--                         admits every model that starts with the part
+--                         before it ("claude-*"); any other entry admits
+--                         exactly that model.
 --   max_input_tokens    — optional cap on the deterministic per-invocation
 --                         estimate (exact final canonical request bytes / 4).
 --                         DENY if that estimate exceeds this value. The

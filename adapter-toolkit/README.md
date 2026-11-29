@@ -100,6 +100,9 @@ or live daemon is needed.
 
 The legacy scaffold is a synthetic fixture executor, not production host glue.
 Do not copy its transport into a new adapter: use the packages instead.
+`conformance/run.py` fails any refusal its host would run: by default exit 2
+with a reason on stderr is the only refusal, as on `hooks.json` hosts (pass
+`--refusal-exit nonzero` only for a host that refuses on every failure).
 `PROTOCOL.md` is normative; `INTEGRATION.md` explains receipt checks.
 
 ## Hook-command hosts

@@ -1,8 +1,9 @@
 -- 06-config-environment.lua — branch on the deployment environment at
 -- LOAD time via the mediated `isonapse.config` API.
 --
--- A single policy file ships to the whole fleet, but the rules differ by
--- environment: production locks the model list and tightens the budget;
+-- An operator can install the same policy file on each fleet machine; Isonapse
+-- does not distribute it. The rules can still differ by environment:
+-- production locks the model list and tightens the budget;
 -- development stays permissive so engineers aren't slowed down. JSON
 -- can't read its surroundings, and the Lua sandbox has no `os` or `io`,
 -- so a policy CANNOT `os.getenv("ENVIRONMENT")`.

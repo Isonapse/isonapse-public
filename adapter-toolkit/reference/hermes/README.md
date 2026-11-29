@@ -32,8 +32,7 @@ This source carries one placeholder that `isonapse hook init --host hermes`
 replaces, exactly once, when it installs the plugin:
 `"__ISONAPSE_HERMES_QUALIFIED_RELEASES_MUST_BE_RENDERED__"`, the value of
 `_RENDERED_QUALIFIED_HERMES`, becomes the qualified Hermes Agent releases of the
-installing Isonapse release, as a JSON object (currently Hermes Agent v0.20.0
-(2026.8.3)).
+installing Isonapse release, as a JSON object (currently Hermes Agent v0.20.0 (2026.8.3)).
 
 The plugin reads the running Hermes's `hermes_cli.__version__` and
 `__release_date__`. Unless they name exactly one of the rendered releases, every
@@ -73,9 +72,13 @@ command whose folder is unknown.
 The plugin carries no credential of its own. The control plane authenticates
 each adapter call by the Hermes process that started it, so Hermes must run in
 a recognized launch shape: the `hermes` executable, the `hermes` console
-script that pipx, `uv tool install` or a venv places on `PATH` (a Python
-interpreter running `<prefix>/bin/hermes`), or a source checkout run as
-`python -m hermes_cli`. A renamed or look-alike wrapper (`hermes-notes`,
+script in the virtual environment that Hermes's own installer creates (a Python
+interpreter running `<prefix>/bin/hermes`; the qualified Hermes cannot be
+installed with pipx or `uv tool install`), a source checkout run as
+`python -m hermes_cli`, or the launcher that Hermes's own installer writes from
+v0.23 (not the supported v0.20.0), once `isonapse hook init --host hermes` has
+pinned its interpreter file and exact program (after Hermes reinstalls, run
+init again and restart the control plane). A renamed or look-alike wrapper (`hermes-notes`,
 `hermes.py`, the `hermes-agent` runner) is refused; every tool call then fails
 closed with `preparation-refused` and `isonapse hook doctor --details` reports the
 refusal as unauthenticated Hook ingress.

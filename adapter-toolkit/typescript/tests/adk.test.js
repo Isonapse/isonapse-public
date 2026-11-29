@@ -702,6 +702,79 @@ async function waitForPid(marker) {
   }
 }
 
+function processRunning(pid) {
+  const result=childProcess.spawnSync("/bin/ps",["-p",String(pid),"-o","stat="],{encoding:"utf8"});
+  if(result.error) throw result.error;
+  if(result.status===1 && result.stdout==="" && result.stderr==="") {
+    try {process.kill(pid,0);}
+    catch(error) {if(error.code==="ESRCH") return false; throw error;}
+    assert.fail(`ps could not describe a still-present PID ${pid}`);
+  }
+  assert.equal(result.status,0,`could not inspect owned PID ${pid}: ${result.stderr}`);
+  assert.equal(result.stderr,"",`could not inspect owned PID ${pid}`);
+  const state=result.stdout.trim();
+  assert.ok(state,`ps gave no state for owned PID ${pid}`);
+  return !/^[ZX]/.test(state);
+}
+
+async function within(promise,milliseconds,message) {
+  const timer=new AbortController();
+  try {
+    return await Promise.race([
+      promise,
+      delay(milliseconds,undefined,{signal:timer.signal}).then(()=>{throw new Error(message);}),
+    ]);
+  } finally {timer.abort();}
+}
+
+test("an empty failed process listing cannot hide a live PID",async()=>{
+  await patched(childProcess,"spawnSync",original=>(...args)=>
+    args[0]==="/bin/ps" ? {status:1,stdout:"",stderr:""} : original(...args),()=>{
+    assert.throws(()=>processRunning(process.pid),/still-present PID/);
+  });
+});
+
+test("an exited unreaped child is not a running pipe holder",{timeout:10000},async()=>{
+  // The parent blocks in a synchronous read, so its child can exit but cannot
+  // be reaped by Node's event loop until this test releases the input pipe.
+  const parent=childProcess.spawn(process.execPath,["-e",`
+    const cp=require('node:child_process'),fs=require('node:fs');
+    const child=cp.spawn('/usr/bin/true',[],{stdio:'ignore'});
+    fs.writeSync(1,String(child.pid)+'\\n');
+    fs.readSync(0,Buffer.alloc(1),0,1,null);
+  `],{stdio:["pipe","pipe","pipe"]});
+  const ended=new Promise(resolve=>{
+    parent.once("close",resolve);
+    parent.once("error",resolve);
+  });
+  try {
+    const announced=new Promise((resolve,reject)=>{
+      parent.stdout.once("data",chunk=>resolve(String(chunk).trim()));
+      parent.once("error",reject);
+      parent.once("exit",code=>reject(new Error(`fixture parent exited before its PID: ${code}`)));
+    });
+    const pid=Number(await within(announced,2000,"fixture parent did not announce its child"));
+    assert.ok(Number.isInteger(pid)&&pid>1,"the child must start");
+    let state="";
+    for(let tries=0;tries<500;tries++) {
+      const observed=childProcess.spawnSync("/bin/ps",["-p",String(pid),"-o","stat="],{encoding:"utf8"});
+      state=observed.stdout.trim();
+      if(state.startsWith("Z")) break;
+      await delay(10);
+    }
+    assert.match(state,/^Z/,"the control must be an unreaped zombie");
+    assert.equal(processRunning(pid),false,"a zombie cannot hold a pipe");
+  } finally {
+    parent.stdin.end();
+    try {await within(ended,2000,"fixture parent did not exit after release");}
+    catch(error) {
+      parent.kill("SIGKILL");
+      await within(ended,2000,"fixture parent survived SIGKILL");
+      throw error;
+    }
+  }
+});
+
 test("PID marker polling waits for populated content 1532",async t=>{
   const marker=join(await scratch(t),"pid");
   await writeFile(marker,"");
@@ -735,7 +808,7 @@ test("cancellation closes local pipes even when a descendant escapes its process
     await result;
     // It is intentionally outside the Hook process group. The ADK closes its
     // own descriptors; the test owns and removes this adversarial fixture.
-    process.kill(pid,0);
+    assert.ok(processRunning(pid),"the escaped holder must still be running after cancellation");
   } finally {
     abort.abort();
     if(pid) try {process.kill(pid,"SIGKILL");} catch {}

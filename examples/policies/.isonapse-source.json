@@ -3,7 +3,7 @@
   "manifest_version": 1,
   "source_repository": "Isonapse/isonapse",
   "source_ref": "refs/heads/main",
-  "source_sha": "27664e738615474dff5622e727a447fbb2234b27",
+  "source_sha": "02c69cc8b68ac1f25230ee4b73bd0cab62643a86",
   "files": [
     {
       "path": "README.md",
@@ -35,7 +35,7 @@
     },
     {
       "path": "fields/07-llm-and-coherence.lua",
-      "git_blob_sha": "6119718aa9c9b54e218cdecd134f9c34753ebebc"
+      "git_blob_sha": "4a9bee8cee94918aae5f2e7f67c4065e84860b2c"
     },
     {
       "path": "fields/08-folder-rules.lua",
@@ -63,7 +63,7 @@
     },
     {
       "path": "expressiveness/06-config-environment.lua",
-      "git_blob_sha": "355dad6fe4906dfc3dbaa047fee300eab4e273a0"
+      "git_blob_sha": "6a370286f8910ef1704fd6a8568ab418ff8e9e4f"
     },
     {
       "path": "expressiveness/07-check-action-runtime.lua",

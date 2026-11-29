@@ -3,7 +3,7 @@
   "manifest_version": 1,
   "source_repository": "Isonapse/isonapse",
   "source_ref": "refs/heads/main",
-  "source_sha": "27664e738615474dff5622e727a447fbb2234b27",
+  "source_sha": "02c69cc8b68ac1f25230ee4b73bd0cab62643a86",
   "files": [
     {
       "path": "LICENSE.md",
@@ -63,7 +63,7 @@
     },
     {
       "path": "adapter-toolkit/python/tests/test_adk.py",
-      "git_blob_sha": "2441d16d12a0a1b29ea72227481ca2da459e6edd"
+      "git_blob_sha": "7b7f677b350536c636424e52706727ee839d1d2d"
     },
     {
       "path": "adapter-toolkit/python/tests/test_runtime.py",
@@ -119,7 +119,7 @@
     },
     {
       "path": "adapter-toolkit/typescript/tests/adk.test.js",
-      "git_blob_sha": "eafbdfcf94bdb79e2e64e08be7baead7d978e56e"
+      "git_blob_sha": "29b22725fca7f0d90fee1aa2c9d04829a90222b7"
     },
     {
       "path": "adapter-toolkit/typescript/tests/runtime.test.js",
@@ -163,11 +163,11 @@
     },
     {
       "path": "adapter-toolkit/README.md",
-      "git_blob_sha": "ac5de6a9a9ad196d68b68462e8beef7e2e1bc6ea"
+      "git_blob_sha": "eb4a8861cfd4e30e20f52151b948dfa405e31d78"
     },
     {
       "path": "adapter-toolkit/PROTOCOL.md",
-      "git_blob_sha": "b9602695f6a723650e0ff8d10464da2556131300"
+      "git_blob_sha": "4dfe203511be8e1eab5993822aec4c7685836eb5"
     },
     {
       "path": "adapter-toolkit/HOST-PROFILES.md",
@@ -175,11 +175,11 @@
     },
     {
       "path": "adapter-toolkit/INTEGRATION.md",
-      "git_blob_sha": "c4de465e55875c3b3430d2e2c06f791d639193e1"
+      "git_blob_sha": "50ca415daae01e05e0284ae775764575ee76c6be"
     },
     {
       "path": "adapter-toolkit/conformance/run.py",
-      "git_blob_sha": "ac5c8f0b5ead4033541c20fbfa7c159f29f37230"
+      "git_blob_sha": "f6b38ba8c3b3f755f8b72e914c1e1bc469371e4c"
     },
     {
       "path": "adapter-toolkit/conformance/packages.py",
@@ -191,11 +191,11 @@
     },
     {
       "path": "adapter-toolkit/template/adapter.py",
-      "git_blob_sha": "d342cd6ab4b6a09822132ea5b01a3e6b35701d43"
+      "git_blob_sha": "4013e16904e4cd823883044b1dff5414559e1ef4"
     },
     {
       "path": "adapter-toolkit/reference/hermes/isonapse/__init__.py",
-      "git_blob_sha": "b640368ec5aee5307438bc18b1f459442c9be1a8"
+      "git_blob_sha": "fed4c04292d3d589666dbd410df1b07308198520"
     },
     {
       "path": "adapter-toolkit/reference/hermes/isonapse/_adk_json.py",
@@ -215,7 +215,7 @@
     },
     {
       "path": "adapter-toolkit/reference/hermes/README.md",
-      "git_blob_sha": "7cfe0b1bd39787e0334945de85c3844ede1f4b11"
+      "git_blob_sha": "492c08f112cd6dbdad48d74f23cfa18fb7e6097e"
     },
     {
       "path": "adapter-toolkit/conformance/fixtures/ask-with-native-approval.json",

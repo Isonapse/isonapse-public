@@ -76,7 +76,15 @@ approval surface refuses them.
 ## Exit convention for conformance candidates
 
 The standalone suite drives an executable as `<adapter> <event>`. Exit `0`
-means the authorized effect was applied. Any non-zero status means refusal.
+means the authorized effect was applied. A refusal is the exit that the
+adapter's host treats as one, declared to the runner with `--refusal-exit`:
+
+- `exit-2-stderr`, the default: exit `2` with a reason on stderr. On `hooks.json`
+  hosts in the Claude Code shape (Claude Code, Codex) only that blocks a tool;
+  exit `1`, and exit `2` with empty stderr, are non-blocking hook errors and the
+  tool runs. The suite fails such an exit wherever a fixture expects a refusal.
+- `nonzero`: any non-zero exit, for a host that refuses on every failure. Its
+  host profile must say so.
 For synthetic post-action fixtures, write only the model-visible result to
 stdout. For pre-actions, execute the authorized fixture command. Production
 host integrations normally install those effects through host APIs instead.

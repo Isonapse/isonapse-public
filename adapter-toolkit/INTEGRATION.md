@@ -11,9 +11,12 @@
    hook-command host (one fresh adapter process per event, such as OpenAI
    Codex CLI hooks) the seam is the answer the host reads from the adapter's
    stdout and exit status: use the packages' `hook-command` helper, render the
-   host's wire format yourself, and study `reference/codex/`.
+   host's wire format yourself, and study `reference/codex/`. On `hooks.json`
+   hosts only exit 2 with a reason on stderr blocks; exit 1 or an empty stderr
+   lets the tool run, so every refusal path, a crash included, must end that way.
 4. Run the package tests and the complete applicable conformance suite. Declare
-   only capabilities the native API can prove. Follow `HOST-PROFILES.md` to
+   only capabilities the native API can prove, and the host's refusal exit
+   (`--refusal-exit`; the default is `hooks.json`'s exit 2 with a stderr reason). Follow `HOST-PROFILES.md` to
    register the exact interpreter and entrypoint, then restart through the
    authorized lifecycle command. Registration is not an automatic restart.
 5. Supply the ADK the recorded `hook_binary_path` (a Homebrew link is

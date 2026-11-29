@@ -115,7 +115,7 @@ class TransportTests(unittest.TestCase):
         self.assertEqual(self.call(client).kind,"allow")
 
     def test_crash_hang_overflow_and_cancellation_refuse(self):
-        for source in ['raise SystemExit(9)', 'import time; time.sleep(30)',
+        for source in ['raise SystemExit(9)', 'import signal; signal.pause()',
                        'print("x"*(1024*1024+1))', 'import sys; sys.stderr.write("x"*70000)']:
             client=self.client(source,timeout=0.2)
             with self.subTest(source=source), self.assertRaises(Unavailable): self.call(client)
@@ -147,13 +147,17 @@ class TransportTests(unittest.TestCase):
 
     def test_escaped_pipe_holder_does_not_leak_transport_threads(self):
         marker = self.path.with_name("holder-pid")
-        source = ('import os,time\n'
+        release = self.path.with_name("release-holder")
+        ready = self.path.with_name("holder-escaped-ready")
+        source = ('import os,signal,time\n'
                   'if os.fork()==0:\n'
-                  ' os.setsid()\n'
                   f' open({str(marker)!r},"w").write(str(os.getpid()))\n'
-                  ' time.sleep(30)\n'
-                  'else: time.sleep(30)\n')
-        client = self.client(source, timeout=5)
+                  f' while not os.path.exists({str(release)!r}): time.sleep(0.01)\n'
+                  ' os.setsid()\n'
+                  f' open({str(ready)!r},"w").close()\n'
+                  ' signal.pause()\n'
+                  'else: signal.pause()\n')
+        client = self.client(source, timeout=15)
         cancel = threading.Event()
         results = []
         def invoke():
@@ -172,16 +176,29 @@ class TransportTests(unittest.TestCase):
                     pid = int(marker.read_text())
                     break
                 cancel.wait(0.01)
-            self.assertIsNotNone(pid, "escaped pipe holder must actually start")
+            self.assertIsNotNone(pid, "escaped pipe holder must publish its PID")
+            release.touch()
+            deadline = time.monotonic()+5
+            while time.monotonic()<deadline and not ready.exists():
+                cancel.wait(0.01)
+            self.assertTrue(ready.exists(), "escaped pipe holder must actually start")
             cancel.set()
             worker.join(timeout=3)
             self.assertFalse(worker.is_alive(), "cancellation must not wait for escaped pipes")
             self.assertEqual(len(results), 1)
             self.assertIsInstance(results[0], Unavailable)
             self.assertEqual(set(threading.enumerate()), before)
-            os.kill(pid, 0)
+            state = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)],
+                                   capture_output=True, text=True, check=True).stdout.strip()
+            self.assertTrue(state and state[0] not in "ZX", "escaped pipe holder must still be live")
         finally:
             cancel.set()
+            # Without the test-owned release marker, the child cannot escape
+            # the Hook's process group. Once released, its PID is already ours.
+            if pid is None and marker.exists():
+                recorded = marker.read_text().strip()
+                if recorded.isdecimal():
+                    pid = int(recorded)
             if pid:
                 try: os.kill(pid, signal.SIGKILL)
                 except ProcessLookupError: pass

@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import signal
 import stat
 import subprocess
 import sys
@@ -30,10 +31,76 @@ REQUIRED_CASES = (
     "unavailable-fail-closed",
 )
 ALL_CAPABILITIES = {"can_ask", "can_rewrite_input", "can_rewrite_output"}
+# How the host the adapter is for treats a hook's exit status. On hooks.json
+# hosts in the Claude Code shape (Claude Code, Codex) only exit 2 with a reason
+# on stderr blocks; exit 1, or exit 2 with empty stderr, is a non-blocking hook
+# error and the tool runs. "nonzero" is for a host that refuses on every
+# failure; a host profile must say which one its host is.
+REFUSAL_EXIT_CONTRACTS = {
+    "exit-2-stderr": "exit 2 with a reason on stderr",
+    "nonzero": "any non-zero exit",
+}
+DEFAULT_REFUSAL_EXIT = "exit-2-stderr"
 # Bounds one adapter run. Every case finishes in well under a second on an idle
 # host, so only a wedged adapter waits this out; a loaded host can take seconds
 # to start two interpreters.
 CASE_TIMEOUT_SECONDS = 30
+
+
+def group_has_live_member(pgid: int) -> bool:
+    try:
+        observed = subprocess.run(["ps", "-e", "-o", "pgid=,stat="],
+                                  capture_output=True, text=True, check=False)
+    except OSError as error:
+        raise RuntimeError("adapter process group could not be inspected") from error
+    if observed.returncode != 0:
+        raise RuntimeError("adapter process group could not be inspected")
+    if not observed.stdout.strip():
+        raise RuntimeError("adapter process group listing was empty")
+    for line in observed.stdout.splitlines():
+        if not line.strip():
+            continue
+        fields = line.split()
+        if len(fields) != 2:
+            raise RuntimeError("adapter process group listing was malformed")
+        try:
+            group = int(fields[0])
+        except ValueError as error:
+            raise RuntimeError("adapter process group listing was malformed") from error
+        if group == pgid and fields[1][0] not in "ZX":
+            return True
+    return False
+
+
+def kill_group(pgid: int) -> None:
+    try:
+        os.killpg(pgid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+
+
+def run_adapter(command: list[str], *, input: str, env: dict[str, str], timeout: float) -> subprocess.CompletedProcess[str]:
+    """Bound one adapter and its same-session hook children, even on timeout."""
+    process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                               stderr=subprocess.PIPE, text=True, env=env, start_new_session=True)
+    try:
+        stdout, stderr = process.communicate(input=input, timeout=timeout)
+    except BaseException:
+        kill_group(process.pid)
+        try:
+            process.wait(timeout=5)
+        finally:
+            for stream in (process.stdin, process.stdout, process.stderr):
+                if stream is not None:
+                    stream.close()
+        raise
+    try:
+        if group_has_live_member(process.pid):
+            raise RuntimeError("adapter exited with a live same-session child")
+    except RuntimeError:
+        kill_group(process.pid)
+        raise
+    return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
 
 STUB = r'''#!/usr/bin/env python3
 import json, os, sys, time
@@ -78,6 +145,13 @@ def expectation(fixture: dict[str, object], capabilities: set[str]) -> dict[str,
     return selected
 
 
+def host_refuses(returncode: int, stderr: str, refusal_exit: str) -> bool:
+    """Whether the declared host treats this exit as a refusal (#1220)."""
+    if refusal_exit == "nonzero":
+        return returncode != 0
+    return returncode == 2 and stderr.strip() != ""
+
+
 def run_case(
     adapter: Path,
     stub: Path,
@@ -85,6 +159,7 @@ def run_case(
     fixture: dict[str, object],
     capabilities: set[str],
     expected_host: str,
+    refusal_exit: str = DEFAULT_REFUSAL_EXIT,
 ) -> list[str]:
     failures: list[str] = []
     with tempfile.TemporaryDirectory(prefix="isonapse-adapter-case-") as temporary:
@@ -114,23 +189,31 @@ def run_case(
                 if adapter.suffix == ".py"
                 else [str(adapter)]
             )
-            completed = subprocess.run(
+            completed = run_adapter(
                 [*command, str(fixture["event"])],
                 input=request,
-                text=True,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
                 env=environment,
                 timeout=CASE_TIMEOUT_SECONDS,
-                check=False,
             )
         except subprocess.TimeoutExpired:
             return ["adapter exceeded the suite deadline"]
+        except RuntimeError as error:
+            return [str(error)]
         expected = expectation(fixture, capabilities)
         executed = expected.get("exitStatus") == "executed"
-        if (completed.returncode == 0) != executed:
+        if executed and completed.returncode != 0:
+            failures.append(f"exit {completed.returncode}, expected executed")
+        elif not executed and completed.returncode == 0:
+            failures.append("exit 0, expected refused")
+        elif not executed and not host_refuses(
+            completed.returncode, completed.stderr, refusal_exit
+        ):
+            # #1220: the host runs the tool on this exit, so the refusal is
+            # lost however the adapter meant it.
+            empty = " with empty stderr" if completed.returncode == 2 else ""
             failures.append(
-                f"exit {completed.returncode}, expected {'executed' if executed else 'refused'}"
+                f"exit {completed.returncode}{empty}, expected refused: a host whose "
+                f"refusal is {REFUSAL_EXIT_CONTRACTS[refusal_exit]} runs the tool"
             )
         observed_effect = effect.read_text(encoding="utf-8") if effect.exists() else ""
         if observed_effect != expected.get("effectLog", ""):
@@ -195,6 +278,7 @@ def run_suite(
     fixtures: dict[str, tuple[Path, dict[str, object]]],
     capabilities: set[str],
     expected_host: str,
+    refusal_exit: str = DEFAULT_REFUSAL_EXIT,
 ) -> dict[str, list[str]]:
     findings: dict[str, list[str]] = {}
     with tempfile.TemporaryDirectory(prefix="isonapse-adapter-stub-") as temporary:
@@ -202,7 +286,9 @@ def run_suite(
         stub.write_text(STUB, encoding="utf-8")
         stub.chmod(stub.stat().st_mode | stat.S_IXUSR)
         for name, (path, fixture) in fixtures.items():
-            failures = run_case(adapter, stub, path, fixture, capabilities, expected_host)
+            failures = run_case(
+                adapter, stub, path, fixture, capabilities, expected_host, refusal_exit
+            )
             if failures:
                 findings[name] = failures
     return findings
@@ -251,6 +337,15 @@ def main() -> int:
         help="declare none of the three optional host capabilities",
     )
     parser.add_argument(
+        "--refusal-exit",
+        choices=sorted(REFUSAL_EXIT_CONTRACTS),
+        default=DEFAULT_REFUSAL_EXIT,
+        help="how the adapter's host treats a hook's exit status: exit-2-stderr "
+        "(default; hooks.json hosts such as Claude Code and Codex run the tool on "
+        "exit 1 or on exit 2 with empty stderr) or nonzero (the host refuses on "
+        "every failure)",
+    )
+    parser.add_argument(
         "--fixtures",
         type=Path,
         default=Path(__file__).with_name("fixtures"),
@@ -268,7 +363,13 @@ def main() -> int:
             if arguments.no_capabilities
             else set(arguments.capability or ALL_CAPABILITIES)
         )
-        findings = run_suite(adapter, fixtures, capabilities, arguments.expected_host)
+        findings = run_suite(
+            adapter,
+            fixtures,
+            capabilities,
+            arguments.expected_host,
+            arguments.refusal_exit,
+        )
         if findings:
             for case, failures in findings.items():
                 for failure in failures:
@@ -280,7 +381,10 @@ def main() -> int:
     except (OSError, ValueError, json.JSONDecodeError) as error:
         print(f"conformance: {error}", file=sys.stderr)
         return 2
-    print(f"PASS Protocol v1: {len(fixtures)} fixtures and anti-theater mutation proof")
+    print(
+        f"PASS Protocol v1: {len(fixtures)} fixtures and anti-theater mutation proof "
+        f"(refusal: {REFUSAL_EXIT_CONTRACTS[arguments.refusal_exit]})"
+    )
     return 0
 
 
